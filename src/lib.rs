@@ -66,6 +66,42 @@ mod tests {
         assert_eq!(replicate_once(&local, &mut remote, "x", 1).unwrap(), Outcome::Published { generation: 2, revision: 1 });
         assert_eq!(restore(&remote, "x").unwrap().unwrap().1, b"state");
     }
+    // A provider may commit a put and lose the response. Never assume rollback.
+    struct LostResponse {
+        inner: MemoryStore,
+        lose_manifest: bool,
+    }
+    impl ObjectStore for LostResponse {
+        fn get(&self,key:&str)->Result<Option<atto_object_store::Object>,atto_object_store::Error> {
+            self.inner.get(key)
+        }
+        fn put(&mut self,key:&str,bytes:Vec<u8>,condition:atto_object_store::Condition)
+            ->Result<atto_object_store::Version,atto_object_store::Error> {
+            let version=self.inner.put(key,bytes,condition)?;
+            if self.lose_manifest && key.ends_with("/manifest") {
+                self.lose_manifest=false;
+                return Err(atto_object_store::Error::Backend("response lost after commit".into()));
+            }
+            Ok(version)
+        }
+    }
+    #[test]
+    fn lost_manifest_response_reconciles_after_restart_without_new_generation() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("actor.db");
+        let mut local=Store::open(&path).unwrap();
+        let a=local.acquire("x").unwrap();
+        local.commit("x",a.epoch,0,b"state").unwrap();
+        let mut remote=LostResponse{inner:MemoryStore::default(),lose_manifest:true};
+        assert!(matches!(replicate_once(&local,&mut remote,"x",1),Err(Error::Checkpoint(_))));
+        assert_eq!(restore(&remote,"x").unwrap().unwrap().0.generation,1);
+        drop(local);
+        let mut local=Store::open(&path).unwrap();
+        assert_eq!(replicate_once(&local,&mut remote,"x",1).unwrap(),Outcome::Unchanged);
+        let state=local.load("x").unwrap().unwrap();
+        local.commit("x",state.epoch,state.revision,b"next").unwrap();
+        assert_eq!(replicate_once(&local,&mut remote,"x",1).unwrap(),Outcome::Published{generation:2,revision:2});
+    }
     #[test]
     fn refuses_regression_and_stops_before_work() {
         let dir = tempfile::tempdir().unwrap();
