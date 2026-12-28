@@ -1,0 +1,3 @@
+# Replication boundary
+
+The worker publishes an opaque actor payload snapshot, not a SQLite database file or WAL. Local WAL acknowledgements are distinct from successful checkpoint publication. A single authorized local database is the source; independent distributed writers must use a separate authoritative fencing protocol. The worker refuses backwards revisions/epochs and same-revision divergence; it stops on provider errors and requires supervisor reconciliation. It does not yet qualify automatic restoration, provider power loss, schema migration or continuous WAL shipping. Tests use actual file-backed SQLite and MemoryStore.

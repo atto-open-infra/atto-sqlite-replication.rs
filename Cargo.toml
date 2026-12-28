@@ -1,0 +1,12 @@
+[package]
+name = "atto-sqlite-replication"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+atto-checkpoint = { git = "https://github.com/atto-open-infra/atto-checkpoint.rs.git", rev = "5f36fc4db8bfb0027059003fd221c00078e7e279" }
+atto-storage-sqlite = { git = "https://github.com/atto-open-infra/atto-storage-sqlite.rs.git", rev = "576de29257f2979c85030a8cce05459efca324e9" }
+atto-object-store = { git = "https://github.com/atto-open-infra/atto-object-store.rs.git", rev = "401689d9b568f9afca3654e0006a25e2abb3cc9c" }
+
+[dev-dependencies]
+tempfile = "3"
