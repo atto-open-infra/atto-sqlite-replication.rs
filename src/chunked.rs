@@ -81,7 +81,7 @@ impl<T: ObjectStore> ObjectStore for Chunked<'_, T> {
         let mut bytes = Vec::with_capacity(len);
         for hash in index[8..].as_chunks::<32>().0 {
             let block = self.inner.get(&part(actor, hash))?.ok_or_else(bad)?.bytes;
-            if block.len() != BLOCK.min(len - bytes.len()) || digest(&block) != hash {
+            if block.len() != BLOCK.min(len - bytes.len()) || digest(&block) != *hash {
                 return Err(bad());
             }
             bytes.extend_from_slice(&block);
