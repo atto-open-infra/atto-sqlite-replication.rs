@@ -1,0 +1,9 @@
+/private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/58e7c0d08e5b94ed/out/libsqlite3_sys-58e7c0d08e5b94ed.d: /Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/lib.rs /Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/error.rs /private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/20cb49f627e5d161/out/bindgen.rs
+
+/private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/58e7c0d08e5b94ed/out/liblibsqlite3_sys-58e7c0d08e5b94ed.rmeta: /Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/lib.rs /Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/error.rs /private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/20cb49f627e5d161/out/bindgen.rs
+
+/Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/lib.rs:
+/Users/alexandermills/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libsqlite3-sys-0.30.1/src/error.rs:
+/private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/20cb49f627e5d161/out/bindgen.rs:
+
+# env-dep:OUT_DIR=/private/var/folders/py/p02bb3nd7n7_n9bplqrp27vh0000gp/T/opencode/atto-work/fmt-clones2/atto-sqlite-replication.rs/target/debug/build/libsqlite3-sys/20cb49f627e5d161/out
