@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+atto-fencing = { git = "https://github.com/atto-open-infra/atto-fencing.rs.git", rev = "55b58d00b87c1c7d4d8dbc533c9d530f77ecdd31" }
 atto-checkpoint = { git = "https://github.com/atto-open-infra/atto-checkpoint.rs.git", rev = "6aec549005a977a9be38dafb703ec9c8b33f81fc" }
-atto-storage-sqlite = { git = "https://github.com/atto-open-infra/atto-storage-sqlite.rs.git", rev = "646abbd4d8d5e68bd003a4680af25a21c2bbd091" }
+atto-storage-sqlite = { git = "https://github.com/atto-open-infra/atto-storage-sqlite.rs.git", rev = "e73c04b674e196826408a4f53120151f52baaf84" }
 atto-object-store = { git = "https://github.com/atto-open-infra/atto-object-store.rs.git", rev = "401689d9b568f9afca3654e0006a25e2abb3cc9c" }
 
 [dev-dependencies]
