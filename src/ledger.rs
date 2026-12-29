@@ -163,6 +163,56 @@ pub mod handoff {
         guard: &Guard,
         destination: &str,
     ) -> Result<Record, Failure> {
+        transfer_with(
+            source,
+            remote,
+            actor,
+            guard,
+            destination,
+            |store, staged| Ok(authority::transfer(store, actor, staged, destination)?),
+        )
+    }
+    /// Use only with exclusive control over all authority mutation paths.
+    /// The callback collects votes for the exact staged record. Lack of a
+    /// majority leaves the source retired and the handoff resumable.
+    #[cfg(feature = "quorum")]
+    pub fn transfer_quorum(
+        source: &mut Store,
+        remote: &mut impl ObjectStore,
+        actor: &str,
+        guard: &Guard,
+        destination: &str,
+        membership: &atto_consensus::Membership,
+        collect: impl FnOnce(&authority::quorum::Proposal) -> Result<Vec<atto_consensus::Vote>, Failure>,
+    ) -> Result<Record, Failure> {
+        transfer_with(
+            source,
+            remote,
+            actor,
+            guard,
+            destination,
+            |store, staged| {
+                let proposal = authority::quorum::propose(store, actor, staged, destination)?;
+                let votes = collect(&proposal)?;
+                Ok(authority::quorum::transfer(
+                    store,
+                    actor,
+                    staged,
+                    destination,
+                    membership,
+                    &votes,
+                )?)
+            },
+        )
+    }
+    fn transfer_with<S: ObjectStore>(
+        source: &mut Store,
+        remote: &mut S,
+        actor: &str,
+        guard: &Guard,
+        destination: &str,
+        commit: impl FnOnce(&mut S, &Guard) -> Result<Record, Failure>,
+    ) -> Result<Record, Failure> {
         if destination.is_empty()
             || destination.len() > 128
             || destination == guard.owner
@@ -222,12 +272,7 @@ pub mod handoff {
         } else {
             current = authority::commit(remote, actor, guard, payload)?;
         }
-        Ok(authority::transfer(
-            remote,
-            actor,
-            &current.guard(),
-            destination,
-        )?)
+        commit(remote, &current.guard())
     }
     /// Restore into a vacant database owned exclusively by the authorized target.
     /// Keep it offline until ownership is rechecked. On ambiguity leave it offline.
@@ -298,6 +343,51 @@ pub mod handoff {
                 }
                 Ok(v)
             }
+        }
+        #[cfg(feature = "quorum")]
+        #[test]
+        fn minority_cannot_cut_over_then_majority_can_resume() {
+            use atto_consensus::Membership;
+            use ed25519_dalek::SigningKey;
+            let keys = [11u8, 22, 33].map(|n| SigningKey::from_bytes(&[n; 32]));
+            let config =
+                Membership::new([1; 32], keys.each_ref().map(|k| k.verifying_key())).unwrap();
+            let d = tempfile::tempdir().unwrap();
+            let mut source = Store::open(d.path().join("source")).unwrap();
+            let mut destination = Store::open(d.path().join("destination")).unwrap();
+            let mut control = SqliteCas::open(d.path().join("control")).unwrap();
+            let guard = authority::create(&mut control, "x", "a", vec![])
+                .unwrap()
+                .guard();
+            source.acquire("x").unwrap();
+            source
+                .apply_message("x", 1, 0, "m", b"input", b"state", b"pending")
+                .unwrap();
+            let attempt = |n: usize, source: &mut Store, control: &mut SqliteCas| {
+                transfer_quorum(source, control, "x", &guard, "b", &config, |proposal| {
+                    let votes = keys[..n]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, k)| {
+                            let mut journal =
+                                SqliteCas::open(d.path().join(format!("vote-{i}"))).unwrap();
+                            config
+                                .vote(&mut journal, k, 1, &proposal.parent, &proposal.transition)
+                                .unwrap()
+                        })
+                        .collect();
+                    Ok(votes)
+                })
+            };
+            assert!(attempt(1, &mut source, &mut control).is_err());
+            assert_eq!(authority::read(&control, "x").unwrap().owner, "a");
+            assert!(matches!(source.acquire("x"), Err(LocalError::Retired)));
+            let b = attempt(2, &mut source, &mut control).unwrap();
+            install(&mut destination, &mut control, "x", &b.guard()).unwrap();
+            assert_eq!(
+                destination.pending_messages("x", 2, 1).unwrap()[0].payload,
+                b"pending"
+            );
         }
         #[test]
         fn unrelated_revision_does_not_retire_a_live_source() {
