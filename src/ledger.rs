@@ -124,6 +124,219 @@ pub fn run(
         }
     }
 }
+/// Trusted coordinator only. Drain admissions and external dispatch before calling.
+/// A successful retirement is permanent, including on subsequent network failure.
+/// Retry from the same database with the original guard and destination. The
+/// authority payload is reserved for the selected ledger manifest in this profile.
+pub mod handoff {
+    use super::*;
+    use atto_fencing::authority::{self, Guard, Phase, Record};
+    #[derive(Debug)]
+    pub enum Failure {
+        Authority(authority::Error),
+        Replication(Error),
+        Conflict,
+    }
+    impl From<authority::Error> for Failure {
+        fn from(e: authority::Error) -> Self {
+            Self::Authority(e)
+        }
+    }
+    impl From<Error> for Failure {
+        fn from(e: Error) -> Self {
+            Self::Replication(e)
+        }
+    }
+    fn pointer(destination: &str, head: &atto_checkpoint::publication::Manifest) -> Vec<u8> {
+        let mut p = b"ATH1".to_vec();
+        p.extend_from_slice(&head.generation.to_be_bytes());
+        p.extend_from_slice(&head.epoch.to_be_bytes());
+        p.extend_from_slice(&head.journal_position.to_be_bytes());
+        p.extend_from_slice(&head.digest);
+        p.extend_from_slice(destination.as_bytes());
+        p
+    }
+    pub fn transfer(
+        source: &mut Store,
+        remote: &mut impl ObjectStore,
+        actor: &str,
+        guard: &Guard,
+        destination: &str,
+    ) -> Result<Record, Failure> {
+        if destination.is_empty()
+            || destination.len() > 128
+            || destination == guard.owner
+            || guard.epoch >= i64::MAX as u64
+            || guard.revision == u64::MAX
+        {
+            return Err(Failure::Conflict);
+        }
+        let mut current = authority::read(remote, actor)?;
+        if current.phase != Phase::Active {
+            return Err(Failure::Conflict);
+        }
+        let staged = current.owner == guard.owner
+            && current.epoch == guard.epoch
+            && current.revision == guard.revision + 1;
+        let done = current.owner == destination
+            && current.epoch == guard.epoch + 1
+            && current.revision == guard.revision + 1;
+        if current.guard() != *guard && !staged && !done {
+            return Err(Failure::Conflict);
+        }
+        let epoch = guard.epoch as i64;
+        let cut = source
+            .retire_for_handoff(actor, epoch, destination)
+            .map_err(Error::Local)?;
+        if !staged && !done {
+            replicate(source, remote, actor, epoch, || false)?;
+        }
+        let (head, bytes) = restore(&Ledger(remote), actor)
+            .map_err(Error::Checkpoint)?
+            .ok_or(Error::Missing)?;
+        if head.schema_version != 1
+            || head.epoch != guard.epoch
+            || head.journal_position != cut.position
+            || bytes != cut.bytes
+        {
+            return Err(Failure::Conflict);
+        }
+        let payload = pointer(destination, &head);
+        if staged || done {
+            if current.payload != payload {
+                return Err(Failure::Conflict);
+            }
+            if done {
+                return Ok(current);
+            }
+        } else {
+            current = authority::commit(remote, actor, guard, payload)?;
+        }
+        Ok(authority::transfer(
+            remote,
+            actor,
+            &current.guard(),
+            destination,
+        )?)
+    }
+    /// Restore into a vacant database owned exclusively by the authorized target.
+    /// Keep it offline until ownership is rechecked. On ambiguity leave it offline.
+    pub fn install(
+        target: &mut Store,
+        remote: &mut impl ObjectStore,
+        actor: &str,
+        expected: &Guard,
+    ) -> Result<(), Failure> {
+        let current = authority::read(remote, actor)?;
+        if current.guard() != *expected || current.phase != Phase::Active {
+            return Err(Failure::Conflict);
+        }
+        let (head, bytes) = restore(&Ledger(remote), actor)
+            .map_err(Error::Checkpoint)?
+            .ok_or(Error::Missing)?;
+        if head.schema_version != 1
+            || head.epoch.checked_add(1) != Some(expected.epoch)
+            || current.payload != pointer(&expected.owner, &head)
+        {
+            return Err(Failure::Conflict);
+        }
+        let next = i64::try_from(expected.epoch).map_err(|_| Failure::Conflict)?;
+        let s = Snapshot {
+            epoch: next - 1,
+            position: head.journal_position,
+            bytes,
+        };
+        match target.restore_snapshot(actor, next, &s) {
+            Ok(()) => {}
+            Err(LocalError::RevisionMismatch) => {
+                let existing = target.snapshot(actor, next).map_err(Error::Local)?;
+                if existing.position != s.position || existing.bytes != s.bytes {
+                    return Err(Failure::Conflict);
+                }
+            }
+            Err(e) => return Err(Error::Local(e).into()),
+        }
+        if authority::read(remote, actor)? != current {
+            return Err(Failure::Conflict);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use atto_storage_sqlite::{cas::SqliteCas, messaging::Receipt};
+        struct Fault {
+            store: SqliteCas,
+            remaining: usize,
+        }
+        impl ObjectStore for Fault {
+            fn get(&self, key: &str) -> Result<Option<Object>, ObjectError> {
+                self.store.get(key)
+            }
+            fn put(
+                &mut self,
+                key: &str,
+                bytes: Vec<u8>,
+                condition: Condition,
+            ) -> Result<Version, ObjectError> {
+                let v = self.store.put(key, bytes, condition)?;
+                if key.starts_with("authority/") && self.remaining > 0 {
+                    self.remaining -= 1;
+                    if self.remaining == 0 {
+                        return Err(ObjectError::Backend("lost response".into()));
+                    }
+                }
+                Ok(v)
+            }
+        }
+        #[test]
+        fn recover_after_losing_either_authority_response() {
+            for fault in [1, 2] {
+                let d = tempfile::tempdir().unwrap();
+                let from = d.path().join("source");
+                let to = d.path().join("target");
+                let db = d.path().join("control");
+                let mut a = Store::open(&from).unwrap();
+                let mut control = SqliteCas::open(&db).unwrap();
+                let old = authority::create(&mut control, "x", "a", vec![])
+                    .unwrap()
+                    .guard();
+                a.acquire("x").unwrap();
+                a.apply_message("x", 1, 0, "m", b"in", b"state", b"pending")
+                    .unwrap();
+                let mut bad = Fault {
+                    store: control,
+                    remaining: fault,
+                };
+                assert!(transfer(&mut a, &mut bad, "x", &old, "b").is_err());
+                drop(a);
+                drop(bad);
+                let mut a = Store::open(&from).unwrap();
+                let mut control = SqliteCas::open(&db).unwrap();
+                assert!(a.acquire("x").is_err());
+                assert!(transfer(&mut a, &mut control, "x", &old, "c").is_err());
+                let owner = transfer(&mut a, &mut control, "x", &old, "b").unwrap();
+                let mut b = Store::open(&to).unwrap();
+                assert!(install(&mut b, &mut control, "x", &old).is_err());
+                install(&mut b, &mut control, "x", &owner.guard()).unwrap();
+                drop(b);
+                let mut b = Store::open(&to).unwrap();
+                install(&mut b, &mut control, "x", &owner.guard()).unwrap();
+                assert_eq!(
+                    b.apply_message("x", 2, 0, "m", b"in", b"wrong", b"wrong")
+                        .unwrap(),
+                    Receipt::Duplicate(1)
+                );
+                assert_eq!(
+                    b.pending_messages("x", 2, 1).unwrap()[0].payload,
+                    b"pending"
+                );
+                assert_eq!(b.load("x").unwrap().unwrap().payload, b"state");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
