@@ -110,6 +110,61 @@ impl<T: ObjectStore> ObjectStore for Chunked<'_, T> {
         self.inner.put(&name, index, Condition::Absent)
     }
 }
+
+/// Read-only block cache for ledger::recover. Manifests and heads always come
+/// from the authority. Bind one cache to one trusted provider and tenant.
+pub struct RestoreCache<'a, T> {
+    inner: &'a T,
+    blocks: std::cell::RefCell<std::collections::BTreeMap<String, Object>>,
+    fetched: std::cell::Cell<u64>,
+}
+impl<'a, T> RestoreCache<'a, T> {
+    pub fn new(inner: &'a T) -> Self {
+        Self {
+            inner,
+            blocks: Default::default(),
+            fetched: Default::default(),
+        }
+    }
+    pub fn fetched_bytes(&self) -> u64 {
+        self.fetched.get()
+    }
+}
+impl<T: ObjectStore> ObjectStore for RestoreCache<'_, T> {
+    fn get(&self, key: &str) -> Result<Option<Object>, Error> {
+        if !key.starts_with("blocks/v1/") {
+            return self.inner.get(key);
+        }
+        if let Some(hit) = self.blocks.borrow().get(key) {
+            return Ok(Some(hit.clone()));
+        }
+        let Some(obj) = self.inner.get(key)? else {
+            return Ok(None);
+        };
+        let actor = key
+            .strip_prefix("blocks/v1/")
+            .and_then(|s| s.split_once('/'))
+            .ok_or_else(bad)?
+            .0;
+        if obj.bytes.is_empty()
+            || obj.bytes.len() > BLOCK
+            || part(actor, &digest(&obj.bytes)) != key
+        {
+            return Err(bad());
+        }
+        self.fetched
+            .set(self.fetched.get().saturating_add(obj.bytes.len() as u64));
+        let mut cache = self.blocks.borrow_mut();
+        if cache.len() >= MAX / BLOCK {
+            cache.pop_first();
+        }
+        cache.insert(key.to_owned(), obj.clone());
+        Ok(Some(obj))
+    }
+    fn put(&mut self, _: &str, _: Vec<u8>, _: Condition) -> Result<Version, Error> {
+        Err(Error::Backend("restore cache is read only".into()))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +197,27 @@ mod tests {
         assert!(initial > c.uploaded_bytes());
         ledger::recover(&mut t, &mut c, "x", (2, 1, 2), 2).unwrap();
         assert_eq!(t.load("x").unwrap().unwrap().payload, data);
+    }
+    #[test]
+    fn warm_restore_only_fetches_changes() {
+        let mut r = MemoryStore::default();
+        let k = "ledger/v1/actors/78/snapshots/1/data";
+        let next = "ledger/v1/actors/78/snapshots/2/data";
+        let mut data = vec![1; BLOCK * 2];
+        data[BLOCK] = 2;
+        let mut writer = Chunked::new(&mut r);
+        writer.put(k, data.clone(), Condition::Absent).unwrap();
+        data[0] = 3;
+        writer.put(next, data.clone(), Condition::Absent).unwrap();
+        let mut cache = RestoreCache::new(&r);
+        Chunked::new(&mut cache).get(k).unwrap().unwrap();
+        let before = cache.fetched_bytes();
+        assert_eq!(
+            Chunked::new(&mut cache).get(next).unwrap().unwrap().bytes,
+            data
+        );
+        assert_eq!(cache.fetched_bytes() - before, BLOCK as u64);
+        assert!(cache.put(k, vec![], Condition::Absent).is_err());
     }
     #[test]
     fn corrupt_reused_block_is_rejected() {

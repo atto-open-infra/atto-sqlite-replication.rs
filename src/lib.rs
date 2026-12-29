@@ -219,3 +219,5 @@ mod tests {
 
 pub mod chunked;
 pub mod ledger;
+
+pub mod worker;
