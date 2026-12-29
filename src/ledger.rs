@@ -185,9 +185,12 @@ pub mod handoff {
             return Err(Failure::Conflict);
         }
         let epoch = guard.epoch as i64;
-        let cut = source
-            .retire_for_handoff(actor, epoch, destination)
-            .map_err(Error::Local)?;
+        let cut = if staged || done {
+            source.snapshot(actor, epoch)
+        } else {
+            source.retire_for_handoff(actor, epoch, destination)
+        }
+        .map_err(Error::Local)?;
         if !staged && !done {
             replicate(source, remote, actor, epoch, || false)?;
         }
@@ -204,6 +207,13 @@ pub mod handoff {
         let payload = pointer(destination, &head);
         if staged || done {
             if current.payload != payload {
+                return Err(Failure::Conflict);
+            }
+            if source
+                .retire_for_handoff(actor, epoch, destination)
+                .map_err(Error::Local)?
+                != cut
+            {
                 return Err(Failure::Conflict);
             }
             if done {
@@ -288,6 +298,19 @@ pub mod handoff {
                 }
                 Ok(v)
             }
+        }
+        #[test]
+        fn unrelated_revision_does_not_retire_a_live_source() {
+            let d = tempfile::tempdir().unwrap();
+            let mut a = Store::open(d.path().join("a")).unwrap();
+            a.acquire("x").unwrap();
+            let mut control = SqliteCas::open(d.path().join("authority")).unwrap();
+            let guard = authority::create(&mut control, "x", "a", vec![])
+                .unwrap()
+                .guard();
+            authority::commit(&mut control, "x", &guard, b"unrelated".to_vec()).unwrap();
+            assert!(transfer(&mut a, &mut control, "x", &guard, "b").is_err());
+            a.commit("x", 1, 0, b"still active").unwrap();
         }
         #[test]
         fn recover_after_losing_either_authority_response() {
