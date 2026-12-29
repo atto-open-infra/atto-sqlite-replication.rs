@@ -16,6 +16,7 @@ pub enum Error {
     Divergence,
     Exhausted,
     InvalidInterval,
+    Cancelled,
 }
 impl From<LocalError> for Error {
     fn from(e: LocalError) -> Self {
@@ -215,3 +216,5 @@ mod tests {
         run(&older, &mut remote, "x", 1, Duration::from_secs(1), &rx).unwrap();
     }
 }
+
+pub mod ledger;
