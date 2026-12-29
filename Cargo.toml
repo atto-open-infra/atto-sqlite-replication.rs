@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+sha2 = "0.10"
 atto-fencing = { git = "https://github.com/atto-open-infra/atto-fencing.rs.git", rev = "503abd0f3f53f48993d4e1487af89aaedece08df" }
 atto-checkpoint = { git = "https://github.com/atto-open-infra/atto-checkpoint.rs.git", rev = "6aec549005a977a9be38dafb703ec9c8b33f81fc" }
 atto-storage-sqlite = { git = "https://github.com/atto-open-infra/atto-storage-sqlite.rs.git", rev = "e73c04b674e196826408a4f53120151f52baaf84" }
